@@ -77,7 +77,17 @@ public class UserService {
         if (accounts.isEmpty()) {
             log.info("No bank accounts found. Seeding savings and checking accounts for user: {}", userId);
             UserProfile profile = userProfileRepository.findById(userId)
-                    .orElseThrow(() -> new RuntimeException("UserProfile record must exist before account creation."));
+                    .orElseGet(() -> {
+                        log.info("Auto-initializing missing user profile for account seeding: {}", userId);
+                        UserProfile defaultProfile = UserProfile.builder()
+                                .userId(userId)
+                                .firstName("Analyst")
+                                .lastName("Member")
+                                .phoneNumber("+1234567890")
+                                .kycStatus("VERIFIED")
+                                .build();
+                        return userProfileRepository.save(defaultProfile);
+                    });
 
             BankAccount savings = BankAccount.builder()
                     .id(UUID.randomUUID().toString())

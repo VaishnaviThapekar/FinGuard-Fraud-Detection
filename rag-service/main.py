@@ -4,11 +4,22 @@
 import os
 import uuid
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import PointStruct, Distance, VectorParams
+import numpy as np
 
 app = FastAPI(title="FinGuard AI RAG Engine", version="1.0.0")
+
+# Enable CORS for local dev and microservice communication
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Setup Qdrant Client connection
 QDRANT_HOST = os.environ.get("QDRANT_HOST", "localhost")
@@ -17,14 +28,14 @@ QDRANT_PORT = int(os.environ.get("QDRANT_PORT", 6333))
 # Lazy-loaded mock embeddings utility for local testing fallback
 class EmbeddingsModel:
     def embed_query(self, text: str):
-        # 1536 dimension mock vector
-        np_rand = np.random.RandomState(seed=hash(text) % (2**32 - 1))
+        # 1536 dimension mock vector with non-negative deterministic seed
+        seed = abs(hash(text)) % (2**32 - 1)
+        np_rand = np.random.RandomState(seed=seed)
         return np_rand.randn(1536).tolist()
         
     def embed_documents(self, texts: list):
         return [self.embed_query(t) for t in texts]
 
-import numpy as np
 embeddings_model = EmbeddingsModel()
 
 def get_qdrant_client():
@@ -143,10 +154,11 @@ def retrieve(payload: QueryRequest):
         
         # Populate vector matches
         for hit in vector_results:
+            payload_dict = hit.payload or {}
             fused_results[hit.id] = {
-                "text": hit.payload.get("text"),
-                "filename": hit.payload.get("filename"),
-                "category": hit.payload.get("category"),
+                "text": payload_dict.get("text", ""),
+                "filename": payload_dict.get("filename", "unknown"),
+                "category": payload_dict.get("category", "General"),
                 "vector_score": hit.score,
                 "keyword_score": 0.0,
                 "final_score": hit.score * 0.7
@@ -154,14 +166,15 @@ def retrieve(payload: QueryRequest):
             
         # Populate keyword matches
         for hit in keyword_results:
+            payload_dict = hit.payload or {}
             if hit.id in fused_results:
                 fused_results[hit.id]["keyword_score"] = 1.0
                 fused_results[hit.id]["final_score"] += 0.3
             else:
                 fused_results[hit.id] = {
-                    "text": hit.payload.get("text"),
-                    "filename": hit.payload.get("filename"),
-                    "category": hit.payload.get("category"),
+                    "text": payload_dict.get("text", ""),
+                    "filename": payload_dict.get("filename", "unknown"),
+                    "category": payload_dict.get("category", "General"),
                     "vector_score": 0.0,
                     "keyword_score": 1.0,
                     "final_score": 0.3

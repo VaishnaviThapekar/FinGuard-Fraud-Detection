@@ -4,12 +4,22 @@
 import os
 import requests
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Any, TypedDict, Annotated, Sequence
 import operator
 from langgraph.graph import StateGraph, END
 
 app = FastAPI(title="FinGuard AI LLM Agent (LangGraph)", version="2.0.0")
+
+# Enable CORS for local dev and microservice communication
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 RAG_SERVICE_URL = os.environ.get("RAG_SERVICE_URL", "http://localhost:8001")
 
@@ -23,12 +33,12 @@ class AgentState(TypedDict):
 # 2. Tool Queries
 def query_rag_tool(query: str) -> str:
     try:
-        response = requests.post(f"{RAG_SERVICE_URL}/api/v1/rag/retrieve", json={"query": query, "limit": 2})
+        response = requests.post(f"{RAG_SERVICE_URL}/api/v1/rag/retrieve", json={"query": query, "limit": 2}, timeout=5.0)
         if response.status_code == 200:
             data = response.json()
             hits = data.get("results", [])
             if hits:
-                context = "\n".join([f"- From {h['metadata']['filename']} (Score: {h['metadata']['score']}): {h['text']}" for h in hits])
+                context = "\n".join([f"- From {h.get('metadata', {}).get('filename', 'Unknown')} (Score: {h.get('metadata', {}).get('score', 0.0)}): {h.get('text', '')}" for h in hits])
                 return f"\n[RAG Citation Context]\n{context}"
         return "\nNo specific knowledge base context found."
     except Exception as e:
@@ -36,7 +46,10 @@ def query_rag_tool(query: str) -> str:
 
 # 3. Agent Nodes
 def router_node(state: AgentState) -> Dict[str, Any]:
-    last_message = state["messages"][-1]["content"].lower()
+    messages = state.get("messages") or []
+    if not messages:
+        return {"next_agent": "end"}
+    last_message = str(messages[-1].get("content", "")).lower()
     
     if "fraud" in last_message or "flag" in last_message:
         next_agent = "fraud"
@@ -50,7 +63,8 @@ def router_node(state: AgentState) -> Dict[str, Any]:
     return {"next_agent": next_agent}
 
 def fraud_agent_node(state: AgentState) -> Dict[str, Any]:
-    query = state["messages"][-1]["content"]
+    messages = state.get("messages") or []
+    query = messages[-1].get("content", "") if messages else "General fraud inquiry"
     context = query_rag_tool(query)
     
     response = (
@@ -61,7 +75,8 @@ def fraud_agent_node(state: AgentState) -> Dict[str, Any]:
     return {"response": response}
 
 def compliance_agent_node(state: AgentState) -> Dict[str, Any]:
-    query = state["messages"][-1]["content"]
+    messages = state.get("messages") or []
+    query = messages[-1].get("content", "") if messages else "Compliance inquiry"
     context = query_rag_tool(query)
     
     response = (
@@ -73,7 +88,8 @@ def compliance_agent_node(state: AgentState) -> Dict[str, Any]:
     return {"response": response}
 
 def advisor_agent_node(state: AgentState) -> Dict[str, Any]:
-    query = state["messages"][-1]["content"]
+    messages = state.get("messages") or []
+    query = messages[-1].get("content", "") if messages else "Advisory inquiry"
     context = query_rag_tool(query)
     
     response = (

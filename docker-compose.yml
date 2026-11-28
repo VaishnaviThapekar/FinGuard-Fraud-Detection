@@ -58,6 +58,19 @@ services:
       - auth-service
       - user-service
       - fraud-service
+      - fraud-ml-engine
+      - rag-service
+      - llm-service
+      - ocr-service
+    environment:
+      REDIS_HOST: redis
+      AUTH_SERVICE_URL: http://auth-service:8081
+      USER_SERVICE_URL: http://user-service:8082
+      FRAUD_SERVICE_URL: http://fraud-service:8083
+      ML_SERVICE_URL: http://fraud-ml-engine:8000
+      RAG_SERVICE_URL: http://rag-service:8001
+      LLM_SERVICE_URL: http://llm-service:8002
+      OCR_SERVICE_URL: http://ocr-service:8003
 
   auth-service:
     build: ./auth-service
@@ -105,6 +118,33 @@ services:
     ports:
       - "8000:8000"
 
+  rag-service:
+    build: ./rag-service
+    container_name: finguard-rag-service
+    ports:
+      - "8001:8001"
+    depends_on:
+      - qdrant
+    environment:
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+
+  llm-service:
+    build: ./llm-service
+    container_name: finguard-llm-service
+    ports:
+      - "8002:8002"
+    depends_on:
+      - rag-service
+    environment:
+      RAG_SERVICE_URL: http://rag-service:8001
+
+  ocr-service:
+    build: ./ocr-service
+    container_name: finguard-ocr-service
+    ports:
+      - "8003:8003"
+
   notification-service:
     build: ./notification-service
     container_name: finguard-notification-service
@@ -115,6 +155,15 @@ services:
     environment:
       KAFKA_BROKERS: kafka:29092
       PORT: 8085
+
+  frontend:
+    build: ./frontend
+    container_name: finguard-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway
+      - notification-service
 
 volumes:
   pgdata:

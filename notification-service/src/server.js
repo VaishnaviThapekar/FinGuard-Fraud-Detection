@@ -51,20 +51,25 @@ async function initKafka() {
 
     await consumer.run({
       eachMessage: async ({ topic, partition, message }) => {
-        const payload = JSON.parse(message.value.toString());
-        console.log(`Processing fraud alert event:`, payload);
+        try {
+          const rawValue = message.value ? message.value.toString() : '{}';
+          const payload = JSON.parse(rawValue);
+          console.log(`Processing fraud alert event:`, payload);
 
-        // 1. Broadcast to WebSocket client via Socket.io
-        io.emit('fraud_alert_broadcast', payload);
+          // 1. Broadcast to WebSocket client via Socket.io
+          io.emit('fraud_alert_broadcast', payload);
 
-        // 2. Target specific user socket channel
-        if (payload.userId) {
-          io.to(payload.userId).emit('fraud_alert_personal', payload);
+          // 2. Target specific user socket channel
+          if (payload.userId) {
+            io.to(payload.userId).emit('fraud_alert_personal', payload);
+          }
+
+          // 3. Mock External Alerts (SMS & Email)
+          console.log(`[SMS DISPATCH] Alert sent to user phone for transaction ${payload.transactionId || 'N/A'}`);
+          console.log(`[EMAIL DISPATCH] Security alert email sent for risk level ${payload.riskLevel || 'N/A'}`);
+        } catch (parseError) {
+          console.error('[Notification Service] Failed to process message from topic:', topic, parseError.message);
         }
-
-        // 3. Mock External Alerts (SMS & Email)
-        console.log(`[SMS DISPATCH] Alert sent to user phone for transaction ${payload.transactionId}`);
-        console.log(`[EMAIL DISPATCH] Security alert email sent for risk level ${payload.riskLevel}`);
       },
     });
   } catch (error) {

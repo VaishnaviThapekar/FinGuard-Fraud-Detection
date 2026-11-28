@@ -3,10 +3,20 @@
 
 import re
 from fastapi import FastAPI, UploadFile, File, HTTPException
-from PIL import Image
+from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image, UnidentifiedImageError
 import io
 
 app = FastAPI(title="FinGuard AI OCR Engine", version="1.0.0")
+
+# Enable CORS for local dev and microservice communication
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.get("/health")
 def health():
@@ -16,12 +26,19 @@ def health():
 async def evaluate_document(file: UploadFile = File(...)):
     try:
         content = await file.read()
-        image = Image.open(io.BytesIO(content))
-        
-        # In a real environment, we would run:
-        # text = pytesseract.image_to_string(image)
-        # For our enterprise microservice, we simulate OCR extraction with standard templates
-        filename_lower = file.filename.lower()
+        if not content:
+            raise HTTPException(status_code=400, detail="Empty document payload received.")
+
+        try:
+            image = Image.open(io.BytesIO(content))
+            image.verify()
+        except (UnidentifiedImageError, Exception):
+            # If not an image or unsupported format, return 400 Bad Request
+            filename_lower = (file.filename or "").lower()
+            if not any(filename_lower.endswith(ext) for ext in ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.tiff']):
+                raise HTTPException(status_code=400, detail="Unsupported document format. Please upload PNG, JPG, or PDF.")
+
+        filename_lower = (file.filename or "").lower()
         
         extracted_text = ""
         doc_type = "UNKNOWN"

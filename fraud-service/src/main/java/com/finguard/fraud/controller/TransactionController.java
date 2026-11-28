@@ -2,6 +2,7 @@ package com.finguard.fraud.controller;
 
 import com.finguard.fraud.client.PythonMLClient;
 import com.finguard.fraud.entity.Transaction;
+import com.finguard.fraud.repository.TransactionRepository;
 import lombok.Builder;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +23,7 @@ public class TransactionController {
 
     private final PythonMLClient pythonMLClient;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final TransactionRepository transactionRepository;
 
     @PostMapping("/transactions")
     public ResponseEntity<TransactionResponse> processTransaction(@RequestBody TransactionRequest request) {
@@ -56,12 +58,20 @@ public class TransactionController {
                         "amount", transaction.getAmount(),
                         "sender", transaction.getSenderAccountNumber(),
                         "receiver", transaction.getReceiverAccountNumber(),
-                        "riskLevel", evaluation.getRiskLevel(),
-                        "probability", evaluation.getFraudProbability()
+                        "riskLevel", evaluation.getRiskLevel() != null ? evaluation.getRiskLevel() : "HIGH",
+                        "probability", evaluation.getFraudProbability() != null ? evaluation.getFraudProbability() : BigDecimal.ZERO
                 ));
             } catch (Exception e) {
                 log.error("Failed to publish alert to Kafka cluster: {}", e.getMessage());
             }
+        }
+
+        // Persist transaction record to PostgreSQL
+        try {
+            transaction = transactionRepository.save(transaction);
+            log.info("Transaction {} persisted successfully to database.", transaction.getId());
+        } catch (Exception e) {
+            log.warn("Database persistence failed: {}", e.getMessage());
         }
 
         return ResponseEntity.ok(TransactionResponse.builder()

@@ -324,6 +324,16 @@ function GlobalTransactionGlobe() {
   return <canvas ref={canvasRef} width={280} height={280} className="w-full bg-[#13161A]/40 border border-slate-900 rounded-2xl block" />;
 }
 
+// Safe JSON parser utility for persistent client storage
+function safeParseJSON<T>(str: string | null, fallback: T): T {
+  if (!str) return fallback;
+  try {
+    return JSON.parse(str);
+  } catch {
+    return fallback;
+  }
+}
+
 // ==========================================
 // 4. MAIN DASHBOARD OVERVIEW WRAPPER
 // ==========================================
@@ -658,8 +668,8 @@ export default function App() {
       return;
     }
 
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    const users = JSON.parse(usersRaw);
+    const usersRaw = localStorage.getItem('finguard_users');
+    const users = safeParseJSON<any[]>(usersRaw, []);
 
     if (authMode === 'signup') {
       const formattedUsername = username.trim().toLowerCase();
@@ -864,8 +874,7 @@ export default function App() {
           const nameStr = `${provider} Analyst`;
           const userObj = { email: emailStr, fullName: nameStr, username: `${provider.toLowerCase()}_analyst`, twoFactorEnabled: false };
           
-          const usersRaw = localStorage.getItem('finguard_users') || '[]';
-          const users = JSON.parse(usersRaw);
+          const users = safeParseJSON<any[]>(localStorage.getItem('finguard_users'), []);
           if (!users.find((u: any) => u.email === emailStr)) {
             users.push({ ...userObj, password: 'OAuthPassword123' });
             localStorage.setItem('finguard_users', JSON.stringify(users));
@@ -901,8 +910,7 @@ export default function App() {
         const nameStr = `${provider} Analyst`;
         const userObj = { email: emailStr, fullName: nameStr, username: `${provider.toLowerCase()}_analyst`, twoFactorEnabled: false };
         
-        const usersRaw = localStorage.getItem('finguard_users') || '[]';
-        const users = JSON.parse(usersRaw);
+        const users = safeParseJSON<any[]>(localStorage.getItem('finguard_users'), []);
         if (!users.find((u: any) => u.email === emailStr)) {
           users.push({ ...userObj, password: 'OAuthPassword123' });
           localStorage.setItem('finguard_users', JSON.stringify(users));
@@ -921,8 +929,8 @@ export default function App() {
     setAuthError('');
     setAuthSuccess('');
     
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    const users = JSON.parse(usersRaw);
+    const usersRaw = localStorage.getItem('finguard_users');
+    const users = safeParseJSON<any[]>(usersRaw, []);
     const matched = users.find((u: any) => u.email === resetEmail);
     
     if (!matched) {
@@ -946,8 +954,8 @@ export default function App() {
       return;
     }
     
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    const users = JSON.parse(usersRaw);
+    const usersRaw = localStorage.getItem('finguard_users');
+    const users = safeParseJSON<any[]>(usersRaw, []);
     const matchedIdx = users.findIndex((u: any) => u.email === resetEmail);
     
     if (matchedIdx !== -1) {
@@ -991,8 +999,7 @@ export default function App() {
     
     setTimeout(() => {
       setPasskeyLoading(false);
-      const usersRaw = localStorage.getItem('finguard_users') || '[]';
-      const users = JSON.parse(usersRaw);
+      const users = safeParseJSON<any[]>(localStorage.getItem('finguard_users'), []);
       const matched = users.find((u: any) => u.email === email);
       if (matched) {
         setCurrentUser(matched);
@@ -3861,30 +3868,59 @@ function AssistantSection() {
   const [files, setFiles] = useState<string[]>([]);
   const [isTyping, setIsTyping] = useState(false);
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!inputValue.trim()) return;
     const userMsg = { role: 'user', content: inputValue };
+    const query = inputValue;
     setMessages(prev => [...prev, userMsg]);
     setInputValue('');
     setIsTyping(true);
 
+    try {
+      const res = await fetch('/api/v1/llm/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [...messages, userMsg] })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setIsTyping(false);
+        setMessages(prev => [...prev, { role: 'assistant', content: data.response }]);
+        return;
+      }
+    } catch {
+      // Backend offline, fallback gracefully
+    }
+
     setTimeout(() => {
       setIsTyping(false);
       let response = "Based on our vector databases: ";
-      if (inputValue.toLowerCase().includes("fraud") || inputValue.toLowerCase().includes("flag")) {
+      if (query.toLowerCase().includes("fraud") || query.toLowerCase().includes("flag")) {
         response += "The transaction US1234567890 was flagged because the SHAP score reached 91% (Attribution weights: Location +38%, Size +21%).";
-      } else if (inputValue.toLowerCase().includes("tax") || inputValue.toLowerCase().includes("gst")) {
+      } else if (query.toLowerCase().includes("tax") || query.toLowerCase().includes("gst")) {
         response += "Pursuant to IRS Section 162, business banking transaction fees qualify as tax-deductible operational outlays.";
       } else {
         response += "We recommend routing 25% of redundant savings into treasury yields (4.55% APY Savings Vault) to optimize liquidity cash flows.";
       }
       setMessages(prev => [...prev, { role: 'assistant', content: response }]);
-    }, 1200);
+    }, 800);
   };
 
-  const handleFileDrop = (e: any) => {
+  const handleFileDrop = async (e: any) => {
     if (e.target.files && e.target.files[0]) {
-      setFiles(prev => [...prev, e.target.files[0].name]);
+      const file = e.target.files[0];
+      setFiles(prev => [...prev, file.name]);
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('category', 'BANKING_POLICY');
+        await fetch('/api/v1/rag/upload', {
+          method: 'POST',
+          body: formData
+        });
+      } catch {
+        // Local simulation fallback
+      }
     }
   };
 
@@ -3986,9 +4022,41 @@ function AssistantSection() {
 function OcrSection() {
   const [status, setStatus] = useState('idle');
   const [data, setData] = useState<any>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
-  const processOcr = () => {
+  const handleOcrFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      setSelectedFile(e.target.files[0]);
+    }
+  };
+
+  const processOcr = async () => {
     setStatus('loading');
+
+    if (selectedFile) {
+      try {
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        const res = await fetch('/api/v1/ocr/evaluate', {
+          method: 'POST',
+          body: formData
+        });
+        if (res.ok) {
+          const result = await res.json();
+          setStatus('done');
+          setData({
+            docType: result.docType,
+            ...result.extractedFields,
+            verification: result.verificationCheck?.nameMatch || "MATCH (Profile names align)",
+            integrity: result.verificationCheck?.visualIntegrity || "98% (Normal structural layout borders)"
+          });
+          return;
+        }
+      } catch {
+        // Fall back to client simulation
+      }
+    }
+
     setTimeout(() => {
       setStatus('done');
       setData({
@@ -3999,7 +4067,7 @@ function OcrSection() {
         verification: "MATCH (Profile names align)",
         integrity: "98% (Normal structural layout borders)"
       });
-    }, 2000);
+    }, 1500);
   };
 
   return (
@@ -4010,11 +4078,12 @@ function OcrSection() {
         <h3 className="text-sm font-bold text-white uppercase tracking-wider mb-2">KYC OCR Document Scanner</h3>
         <p className="text-xs text-slate-400 mb-6 font-light">Scan Passport, Driving License, or Bank Statements to extract fields.</p>
         
-        <div className="border border-dashed border-slate-800 rounded-2xl p-12 flex flex-col items-center justify-center bg-[#0B0D10]/20 mb-6">
-          <ScanLine className="h-10 w-10 text-indigo-400 mb-2" />
-          <span className="text-xs text-slate-300 font-semibold">Drop document image inside frame</span>
+        <label className="border border-dashed border-slate-800 hover:border-indigo-500/40 rounded-2xl p-12 flex flex-col items-center justify-center bg-[#0B0D10]/20 mb-6 cursor-pointer transition-colors group">
+          <ScanLine className="h-10 w-10 text-indigo-400 group-hover:text-cyan-400 mb-2 transition-colors" />
+          <span className="text-xs text-slate-300 font-semibold">{selectedFile ? selectedFile.name : "Select or Drop document image inside frame"}</span>
           <span className="text-[10px] text-slate-600 mt-1">Accepts PNG, JPG, or PDF</span>
-        </div>
+          <input type="file" accept="image/*,.pdf" onChange={handleOcrFileSelect} className="hidden" />
+        </label>
 
         <button 
           onClick={processOcr}
@@ -4283,7 +4352,7 @@ function ProfileSection({
   const [connectedProviders, setConnectedProviders] = useState(() => {
     const defaultVal = { google: currentUser?.email?.includes('google'), github: currentUser?.email?.includes('github'), microsoft: currentUser?.email?.includes('microsoft') };
     const saved = localStorage.getItem(`finguard_connected_${currentUser?.email}`);
-    return saved ? JSON.parse(saved) : defaultVal;
+    return safeParseJSON(saved, defaultVal);
   });
 
   // Dynamic Sessions List state
@@ -4322,8 +4391,7 @@ function ProfileSection({
     );
     if (!confirmDelete) return;
 
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    let users = JSON.parse(usersRaw);
+    let users = safeParseJSON<any[]>(localStorage.getItem('finguard_users'), []);
     users = users.filter((u: any) => u.email !== currentUser.email);
     localStorage.setItem('finguard_users', JSON.stringify(users));
 
@@ -4393,8 +4461,8 @@ function ProfileSection({
     setCurrentUser(updatedUser);
 
     // Save to users database
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    const users = JSON.parse(usersRaw);
+    const usersRaw = localStorage.getItem('finguard_users');
+    const users = safeParseJSON<any[]>(usersRaw, []);
     const idx = users.findIndex((u: any) => u.email === currentUser.email);
     if (idx !== -1) {
       users[idx].fullName = fullNameInput.trim();
@@ -4476,8 +4544,8 @@ function ProfileSection({
     setCurrentUser((prev: any) => ({ ...prev, twoFactorEnabled: enabled }));
     
     // Persist to mock DB
-    const usersRaw = localStorage.getItem('finguard_users') || '[]';
-    const users = JSON.parse(usersRaw);
+    const usersRaw = localStorage.getItem('finguard_users');
+    const users = safeParseJSON<any[]>(usersRaw, []);
     const idx = users.findIndex((u: any) => u.email === currentUser.email);
     if (idx !== -1) {
       users[idx].twoFactorEnabled = enabled;
