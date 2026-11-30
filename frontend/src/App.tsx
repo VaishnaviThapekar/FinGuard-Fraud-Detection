@@ -433,10 +433,101 @@ export default function App() {
   };
 
   const [notifications, setNotifications] = useState<any[]>([
-    { id: 1, message: "New transaction check initiated for US9876543210", type: "info" },
-    { id: 2, message: "KYC approved for Analyst role authorization", type: "success" }
+    { 
+      id: 'init_1', 
+      sourceBank: "JPMorgan Chase (US)", 
+      transactionId: "TX_US_981240", 
+      amount: "$18,500.00", 
+      riskLevel: "CRITICAL",
+      message: "[JPMorgan Chase] Cross-border wire to high-risk jurisdiction flagged", 
+      type: "critical",
+      timestamp: "Just now" 
+    },
+    { 
+      id: 'init_2', 
+      sourceBank: "Revolut Bank (EU)", 
+      transactionId: "TX_EU_442190", 
+      amount: "$4,200.00", 
+      riskLevel: "WARNING",
+      message: "[Revolut] Velocity spike: 6 transfers within 4 minutes", 
+      type: "warning",
+      timestamp: "5m ago" 
+    },
+    { 
+      id: 'init_3', 
+      sourceBank: "Core SOC Gateway", 
+      transactionId: "SYS_AUTH_01", 
+      amount: "N/A", 
+      riskLevel: "INFO",
+      message: "FIDO2 WebAuthn & JWT security session authenticated", 
+      type: "success",
+      timestamp: "12m ago" 
+    }
   ]);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [isLiveStreamConnected, setIsLiveStreamConnected] = useState(false);
+  const [showWebhookModal, setShowWebhookModal] = useState(false);
+
+  // Live WebSocket / SSE Alert Stream Connection
+  useEffect(() => {
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource('/api/v1/alerts/stream');
+      eventSource.onopen = () => {
+        setIsLiveStreamConnected(true);
+      };
+      eventSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.type === 'handshake') {
+            setIsLiveStreamConnected(true);
+            return;
+          }
+          setNotifications(prev => [payload, ...prev].slice(0, 50));
+          triggerToast(payload.message || `Live Alert: ${payload.reason}`, payload.type === 'critical' ? 'critical' : 'info');
+        } catch {
+          // parse error fallback
+        }
+      };
+      eventSource.onerror = () => {
+        setIsLiveStreamConnected(false);
+      };
+    } catch {
+      setIsLiveStreamConnected(false);
+    }
+
+    return () => {
+      if (eventSource) eventSource.close();
+    };
+  }, []);
+
+  // Bank Webhook Dispatch Trigger
+  const triggerBankWebhook = async (bankName = "JPMorgan Chase (US)", amount = "$38,400.00", riskLevel = "CRITICAL") => {
+    const payload = {
+      provider: "Institutional Core Wire",
+      sourceBank: bankName,
+      transactionId: `TX_WH_${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+      amount,
+      riskLevel,
+      reason: `Automated SWIFT wire compliance alert received from ${bankName}`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      type: (riskLevel === 'CRITICAL' || riskLevel === 'HIGH') ? 'critical' : 'warning',
+      message: `[${bankName}] Suspicious wire transfer flagged: ${amount}`
+    };
+
+    try {
+      await fetch('/api/v1/webhook/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch {
+      // Local fallback
+    }
+
+    setNotifications(prev => [payload, ...prev].slice(0, 50));
+    triggerToast(payload.message, payload.type === 'critical' ? 'critical' : 'info');
+  };
 
   // Loading screen delay
   useEffect(() => {
@@ -1726,6 +1817,97 @@ export default function App() {
         </div>
       )}
 
+      {/* Bank Webhooks & Partner Ingress Hub Modal */}
+      {showWebhookModal && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-md flex items-center justify-center z-50 px-4">
+          <div className="w-full max-w-xl glass-panel border border-white/10 rounded-2xl overflow-hidden shadow-2xl bg-[#0E1116] p-6 space-y-5">
+            <div className="flex justify-between items-start border-b border-white/5 pb-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Share2 className="w-5 h-5 text-indigo-400" />
+                  Partner Bank Webhooks & Ingress Hub
+                </h3>
+                <p className="text-xs text-slate-400 font-light mt-0.5">
+                  Connect incoming compliance webhooks from partner banks directly to the FinGuard alert pipeline.
+                </p>
+              </div>
+              <button 
+                onClick={() => setShowWebhookModal(false)}
+                className="text-slate-500 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Partner Bank Endpoints & Secret */}
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono mb-1">Incoming Webhook Ingress URL</label>
+                <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-900 rounded-xl px-3 py-2 font-mono text-cyan-300">
+                  <span className="truncate flex-1">POST https://api.finguard.com/api/v1/webhook/dispatch</span>
+                  <button 
+                    onClick={() => {
+                      navigator.clipboard.writeText("https://api.finguard.com/api/v1/webhook/dispatch");
+                      triggerToast("Webhook URL copied to clipboard!", "success");
+                    }}
+                    className="text-[10px] text-indigo-400 hover:text-indigo-300 font-bold"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono mb-1">HMAC Signature Header</label>
+                <div className="bg-slate-950/80 border border-slate-900 rounded-xl px-3 py-2 font-mono text-slate-400">
+                  X-FinGuard-Signature: sha256=sec_live_90812bca01e7
+                </div>
+              </div>
+            </div>
+
+            {/* Test Fire Live Partner Webhooks */}
+            <div className="space-y-2">
+              <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono">Simulate Partner Webhook Ingress</label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { name: "JPMorgan Chase (US)", amount: "$45,000.00", risk: "CRITICAL", desc: "Large wire layering alert" },
+                  { name: "Revolut Bank (EU)", amount: "$8,250.00", risk: "HIGH", desc: "Cross-border rapid velocity" },
+                  { name: "SWIFT Global Wire", amount: "$120,000.00", risk: "CRITICAL", desc: "Sanctioned offshore node match" },
+                  { name: "Stripe Radar (US)", amount: "$1,890.00", risk: "MEDIUM", desc: "Card proxy collision" }
+                ].map((wh, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => {
+                      triggerBankWebhook(wh.name, wh.amount, wh.risk);
+                      setShowWebhookModal(false);
+                      setShowNotifications(true);
+                    }}
+                    className="p-3 bg-[#13161A] hover:bg-[#1C2026] border border-white/5 hover:border-indigo-500/30 rounded-xl text-left transition-all group"
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-white group-hover:text-cyan-400 transition-colors">{wh.name}</span>
+                      <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${wh.risk === 'CRITICAL' ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                        {wh.risk}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 font-mono">{wh.amount} • {wh.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-white/5 flex justify-end">
+              <button 
+                onClick={() => setShowWebhookModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white rounded-xl transition-colors"
+              >
+                Close Window
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 2. PERSISTENT ASK FINGUARD COPILOT DRAWER */}
       <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end">
         {showCopilot && (
@@ -2032,45 +2214,97 @@ export default function App() {
               <option value="ja">日本語</option>
             </select>
 
-            {/* Notification Badge */}
+            {/* Real-Time WebSocket & Bank Webhooks Notification Drawer */}
             <div className="relative">
               <button 
                 onClick={() => setShowNotifications(prev => !prev)}
-                className="p-2.5 bg-[#13161A] border border-white/5 rounded-xl hover:bg-[#1B1F24] transition-colors relative"
+                className="p-2.5 bg-[#13161A] border border-white/5 rounded-xl hover:bg-[#1B1F24] transition-colors relative group"
+                title="Real-Time WebSocket & Bank Webhook Ingress Alerts"
               >
-                <Bell className="h-4 w-4 text-slate-300" />
-                <span className="absolute -top-1 -right-1 h-4 w-4 bg-indigo-500 text-[9px] font-bold text-white rounded-full flex items-center justify-center">
-                  {notifications.length}
-                </span>
+                <Bell className={`h-4 w-4 ${notifications.some(n => n.type === 'critical') ? 'text-rose-400 animate-pulse' : 'text-slate-300'}`} />
+                {notifications.length > 0 && (
+                  <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 bg-gradient-to-r from-rose-500 to-indigo-500 text-[9px] font-bold text-white rounded-full flex items-center justify-center shadow-lg shadow-rose-500/20">
+                    {notifications.length}
+                  </span>
+                )}
               </button>
 
               {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 bg-[#13161A] border border-white/10 rounded-xl shadow-2xl p-4 z-50 space-y-2">
-                  <div className="flex justify-between items-center border-b border-white/5 pb-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Live Network Feeds</span>
-                    <button 
-                      onClick={() => setNotifications([])} 
-                      className="text-[9px] text-slate-500 hover:text-indigo-400"
-                    >
-                      Clear All
-                    </button>
+                <div className="absolute right-0 mt-2 w-96 bg-[#0E1116] border border-white/10 rounded-2xl shadow-2xl p-4 z-50 space-y-3 backdrop-blur-xl">
+                  {/* Drawer Header */}
+                  <div className="flex justify-between items-center border-b border-white/5 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 font-mono">
+                        {isLiveStreamConnected ? '● LIVE SSE / WS ACTIVE' : '● REAL-TIME DISPATCH READY'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button 
+                        onClick={() => triggerBankWebhook()} 
+                        className="text-[9px] font-mono text-cyan-400 hover:text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 px-2 py-0.5 rounded transition-colors"
+                        title="Simulate incoming JPMorgan or partner bank webhook"
+                      >
+                        + Test Webhook
+                      </button>
+                      <button 
+                        onClick={() => setNotifications([])} 
+                        className="text-[9px] text-slate-500 hover:text-rose-400 transition-colors font-mono"
+                      >
+                        Clear
+                      </button>
+                    </div>
                   </div>
-                  <div className="space-y-2 max-h-60 overflow-y-auto">
+
+                  {/* Notification Items List */}
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {notifications.length === 0 ? (
-                      <p className="text-[11px] text-slate-600 italic py-2 text-center">No new notifications</p>
+                      <div className="py-8 text-center space-y-1">
+                        <Bell className="w-6 h-6 text-slate-700 mx-auto" />
+                        <p className="text-[11px] text-slate-500 font-mono">No new network alerts</p>
+                        <p className="text-[9px] text-slate-600 font-mono">Webhook triggers and Kafka events will appear here live</p>
+                      </div>
                     ) : (
-                      notifications.map(n => (
-                        <div key={n.id} className={`p-2.5 rounded-lg text-[10px] border ${
+                      notifications.map((n, idx) => (
+                        <div key={n.id || idx} className={`p-3 rounded-xl text-[10px] border transition-all ${
                           n.type === 'critical' 
-                            ? 'bg-rose-500/5 border-rose-500/20 text-rose-300' 
+                            ? 'bg-rose-500/10 border-rose-500/25 text-rose-200' 
+                            : n.type === 'warning'
+                            ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
                             : n.type === 'success' 
-                            ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-300' 
-                            : 'bg-slate-950 border-slate-900 text-slate-300'
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200' 
+                            : 'bg-slate-950/80 border-slate-900 text-slate-300'
                         }`}>
-                          {n.message}
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/40 text-slate-300">
+                              {n.sourceBank || n.provider || "Core SOC"}
+                            </span>
+                            <span className="text-[9px] text-slate-500 font-mono">{n.timestamp || "Just now"}</span>
+                          </div>
+                          <p className="font-medium text-xs text-white leading-tight mb-1">{n.message}</p>
+                          {n.amount && n.amount !== "N/A" && (
+                            <div className="flex items-center gap-2 text-[9px] font-mono text-slate-400 pt-0.5 border-t border-white/5 mt-1">
+                              <span>Amount: <strong className="text-amber-300">{n.amount}</strong></span>
+                              <span>•</span>
+                              <span>Risk: <strong className={n.type === 'critical' ? 'text-rose-400' : 'text-amber-400'}>{n.riskLevel || 'EVALUATED'}</strong></span>
+                            </div>
+                          )}
                         </div>
                       ))
                     )}
+                  </div>
+
+                  {/* Drawer Footer / Partner Bank Trigger Links */}
+                  <div className="pt-2 border-t border-white/5 flex items-center justify-between text-[9px] font-mono text-slate-500">
+                    <span className="hover:text-slate-400 cursor-pointer" onClick={() => setShowWebhookModal(true)}>
+                      ⚙️ Manage Bank Webhooks
+                    </span>
+                    <button 
+                      onClick={() => triggerBankWebhook("Revolut Bank (EU)", "$9,150.00", "HIGH")}
+                      className="text-indigo-400 hover:text-indigo-300 underline"
+                    >
+                      + Revolut Ingress
+                    </button>
                   </div>
                 </div>
               )}
