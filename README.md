@@ -140,7 +140,18 @@ curl -X POST "https://fin-guard-fraud-detection-blue.vercel.app/api/v1/quarantin
 
 ## 🛠️ Quick Start Guide
 
-### 1. Clone Repository & Run Frontend
+### 1. Run Complete Platform with Docker Compose (1-Command Orchestration)
+To spin up all services—PostgreSQL, Redis, Kafka, Qdrant, Spring Cloud Gateway, Fraud Engine, LangGraph LLM Assistant, OCR Engine, RAG Service, and Web Console:
+```bash
+docker compose up --build
+```
+- Web Application: **`http://localhost:3000`**
+- API Gateway: **`http://localhost:8080`**
+- ML Swagger Docs: **`http://localhost:8000/docs`**
+
+---
+
+### 2. Run Frontend Independently (Dev Mode)
 ```bash
 git clone https://github.com/VaishnaviThapekar/FinGuard-Fraud-Detection.git
 cd FinGuard-Fraud-Detection/frontend
@@ -149,12 +160,22 @@ npm run dev
 ```
 Navigate to **`http://localhost:3000`** in your browser.
 
-### 2. Run Python Machine Learning Engine (Optional)
+---
+
+### 3. Run & Retrain Python Machine Learning Engine
 ```bash
 cd fraud-service/ml_engine
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
+
+# Option A: Train XGBoost & Isolation Forest on Benchmark Dataset
+python train_on_dataset.py --dataset ../../datasets/creditcard_sample.csv
+
+# Option B: Run Pytest Test Suite
+python -m pytest
+
+# Option C: Start ML Inference Engine
 python main.py
 ```
 FastAPI interactive Swagger docs will be live at **`http://localhost:8000/docs`**.
