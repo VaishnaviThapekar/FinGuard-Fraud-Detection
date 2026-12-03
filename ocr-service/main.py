@@ -82,6 +82,8 @@ async def evaluate_document(file: UploadFile = File(...)):
                 "overallStatus": "VERIFIED"
             }
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"OCR processing failed: {str(e)}")
 

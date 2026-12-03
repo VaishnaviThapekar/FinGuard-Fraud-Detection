@@ -57,6 +57,10 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
 
+jwt:
+  # Must match auth-service HMAC-SHA256 signing key
+  secret: ${JWT_SECRET:dGhlLXN1cGVyLXNlY3JldC1maW5ndWFyZC1haS1hcGktZ2F0ZXdheS1rZXktMjU2LWJpdHMtZXhhbXBsZQ==}
+
 resilience4j:
   circuitbreaker:
     instances:

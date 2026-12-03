@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
@@ -6,7 +7,15 @@ const cors = require('cors');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+
+// Capture exact raw request bytes for cryptographic HMAC-SHA256 verification
+app.use(
+  express.json({
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 
 const server = http.createServer(app);
 const io = socketIo(server, {
@@ -17,9 +26,36 @@ const io = socketIo(server, {
 });
 
 const PORT = process.env.PORT || 8085;
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || 'finguard_webhook_secret_dev';
 
 // Active SSE client connections pool
 const sseClients = new Set();
+
+function computeWebhookSignature(rawPayload, secret = WEBHOOK_SECRET) {
+  const payloadBuffer = Buffer.isBuffer(rawPayload)
+    ? rawPayload
+    : Buffer.from(typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload || {}), 'utf8');
+  return 'sha256=' + crypto.createHmac('sha256', secret).update(payloadBuffer).digest('hex');
+}
+
+function verifyWebhookSignature(rawPayload, signatureHeader, secret = WEBHOOK_SECRET) {
+  if (!signatureHeader || typeof signatureHeader !== 'string') {
+    return false;
+  }
+  const normalizedHeader = signatureHeader.trim();
+  if (!normalizedHeader.startsWith('sha256=')) {
+    return false;
+  }
+
+  const expected = computeWebhookSignature(rawPayload, secret);
+  const actualBuf = Buffer.from(normalizedHeader, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
 
 app.get('/health', (req, res) => {
   res.status(200).json({ status: 'UP', service: 'notification-service', activeSseClients: sseClients.size });
@@ -64,8 +100,20 @@ function broadcastAlert(payload) {
 }
 
 // Custom Bank Webhook Ingress Endpoint (JPMorgan, Revolut, Stripe, Plaid, Swift)
+// Enforces X-FinGuard-Signature HMAC-SHA256 verification against the raw request payload
 app.post('/api/v1/webhook/dispatch', (req, res) => {
-  const { provider, transactionId, amount, riskLevel, reason, sourceBank } = req.body;
+  const signature = req.headers['x-finguard-signature'];
+  const rawPayload = req.rawBody || JSON.stringify(req.body || {});
+
+  if (!verifyWebhookSignature(rawPayload, signature, WEBHOOK_SECRET)) {
+    console.warn('[Webhook Ingress] Rejected request due to missing or invalid X-FinGuard-Signature');
+    return res.status(401).json({
+      status: 'UNAUTHORIZED',
+      error: 'Missing or invalid X-FinGuard-Signature HMAC-SHA256 digest'
+    });
+  }
+
+  const { provider, transactionId, amount, riskLevel, reason, sourceBank } = req.body || {};
   const alertPayload = {
     id: `notif_${Date.now()}`,
     provider: provider || 'Bank Webhook Gateway',
@@ -76,14 +124,16 @@ app.post('/api/v1/webhook/dispatch', (req, res) => {
     reason: reason || 'Multi-Hop Layering Anomaly flagged by partner webhook',
     timestamp: new Date().toLocaleTimeString(),
     type: (riskLevel === 'CRITICAL' || riskLevel === 'HIGH') ? 'critical' : 'warning',
+    hmacVerified: true,
     message: `[${sourceBank || provider || 'BANK'}] ${reason || 'Suspicious transfer detected'}: ${amount || '$24,500.00'}`
   };
 
   broadcastAlert(alertPayload);
-  console.log(`[Webhook Ingress] Alert dispatched from ${provider || 'Partner Bank'}:`, alertPayload.transactionId);
+  console.log(`[Webhook Ingress] HMAC-verified alert dispatched from ${provider || 'Partner Bank'}:`, alertPayload.transactionId);
 
-  res.status(200).json({
+  return res.status(200).json({
     status: 'DISPATCHED',
+    hmacVerified: true,
     alertId: alertPayload.id,
     broadcastClients: sseClients.size
   });
@@ -91,7 +141,7 @@ app.post('/api/v1/webhook/dispatch', (req, res) => {
 
 io.on('connection', (socket) => {
   console.log(`Client connected: ${socket.id}`);
-  
+
   socket.on('subscribe_alerts', (userId) => {
     socket.join(userId);
     console.log(`User ${userId} subscribed to targeted alert channel`);
@@ -150,7 +200,17 @@ async function initKafka() {
   }
 }
 
-server.listen(PORT, () => {
-  console.log(`Notification Service running on port ${PORT}`);
-  initKafka();
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`Notification Service running on port ${PORT}`);
+    initKafka();
+  });
+}
+
+module.exports = {
+  app,
+  server,
+  computeWebhookSignature,
+  verifyWebhookSignature,
+  WEBHOOK_SECRET
+};

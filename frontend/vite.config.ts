@@ -6,6 +6,22 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
+      '/api/v1/ml': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
+      '/api/v1/rag': {
+        target: 'http://localhost:8001',
+        changeOrigin: true,
+      },
+      '/api/v1/llm': {
+        target: 'http://localhost:8002',
+        changeOrigin: true,
+      },
+      '/api/v1/ocr': {
+        target: 'http://localhost:8003',
+        changeOrigin: true,
+      },
       '/api/v1/alerts': {
         target: 'http://localhost:8085',
         changeOrigin: true,
